@@ -1,0 +1,13 @@
+entity Agent = {
+  regions: Set<String>,
+};
+
+entity Tool = {
+  region: String,
+};
+
+action call_tool appliesTo {
+  principal: Agent,
+  resource: Tool,
+  context: {},
+};
