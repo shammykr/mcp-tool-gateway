@@ -1,0 +1,80 @@
+# Local development stack. All credentials here are demo values.
+name: mcp-tool-gateway
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - ./db:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # -h forces TCP, which only opens once the init scripts have finished.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "gateway"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # Pins the token issuer, whichever address Keycloak is reached on.
+      KC_HOSTNAME: http://localhost:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080 &&
+          printf 'GET /realms/mcp HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          read -r status <&3 && [[ $$status == *" 200 "* ]]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  backends:
+    build: .
+    command: ["node", "dist/backends/index.js"]
+    init: true
+    environment:
+      READER_DATABASE_URL: postgres://demo_reader:demo_reader@postgres:5432/demo
+      WRITER_DATABASE_URL: postgres://demo_writer:demo_writer@postgres:5432/demo
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  gateway:
+    build: .
+    init: true
+    environment:
+      DATABASE_URL: postgres://gateway:gateway@postgres:5432/gateway
+      OIDC_ISSUER: http://localhost:8080/realms/mcp
+      OIDC_AUDIENCE: mcp-tool-gateway
+      OIDC_JWKS_URL: http://keycloak:8080/realms/mcp/protocol/openid-connect/certs
+    ports:
+      - "127.0.0.1:8088:8088"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8088/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      backends:
+        condition: service_started
+
+volumes:
+  pgdata:
